@@ -1,15 +1,46 @@
-# Aethernova
+# Aethernewera
 
-Aethernova is a research and engineering monorepo for AI orchestration,
-governance, security, distributed systems, product applications, and
-operational tooling.
+Aethernewera is a development orchestration project in the Aethernova monorepo.
+Its local runner reads a task configuration, calls the named Python functions
+with the supplied arguments, and prints a summary of the run.
 
-The repository contains multiple independently runnable components. The root
-project provides shared development conventions and a Docker Compose stack;
-individual systems may also define their own dependencies, tests, and
-deployment manifests.
+## Run a local task
 
-## Repository layout
+From the repository root, use Bash and Python 3.11+ to run this example.
+It uses only the standard library and runs offline without credentials or
+services. Load only trusted configurations and Python modules. The runner
+imports the module named in the configuration and executes its code with
+your user's permissions.
+
+```bash
+demo_dir=$(mktemp -d)
+cat > "$demo_dir/demo_agent.py" <<'PY'
+def echo(message):
+    return message
+PY
+cat > "$demo_dir/request.json" <<'JSON'
+{
+  "run_id": "readme-echo",
+  "agents": [
+    {"id": "echo", "callable": "demo_agent:echo", "kwargs": {"message": "hello"}}
+  ]
+}
+JSON
+PYTHONPATH="$demo_dir" python agent_mash/tools/cli/run_agents.py \
+  --config "$demo_dir/request.json" --print-summary
+```
+
+The last line of stdout is a JSON summary. For this request, look for
+`"run_id": "readme-echo"`, `"status": "ok"`, and one successful echo result
+with a preview of `hello`. The ID labels the run. The CLI does not guarantee
+durable result storage or deduplication when a request is repeated.
+
+## Other workspaces in this repository
+
+The local task above runs independently of the product workspaces listed
+below and research areas such as `quantum_lab/`, `future-vision/`, and
+`core-systems/2roadmap/`. Each workspace may define its own dependencies,
+tests, and deployment instructions.
 
 | Path | Purpose |
 | --- | --- |
@@ -27,7 +58,7 @@ deployment manifests.
 See [Repository structure](docs/architecture/repository-structure.md) for
 ownership rules and naming conventions.
 
-## Development setup
+## Shared stack development setup
 
 Requirements:
 
