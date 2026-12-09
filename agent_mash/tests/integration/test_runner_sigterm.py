@@ -14,34 +14,37 @@ RUNNER = Path(__file__).resolve().parents[2] / "tools/cli/run_agents.py"
 
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX SIGTERM delivery")
 @pytest.mark.parametrize("interrupt", [False, True], ids=["normal", "sigterm"])
-def test_cli_drains_active_agent(tmp_path, interrupt):
+@pytest.mark.parametrize("fail_fast", [False, True], ids=["default", "fail-fast"])
+def test_cli_reports_completed_agents(tmp_path, interrupt, fail_fast):
     (tmp_path / "local_agents.py").write_text(
         """import asyncio
 from pathlib import Path
 
-async def first():
-    Path("started").touch()
+def first():
+    Path("first-entered").touch()
+    return "first-result"
+
+async def second():
+    Path("second-entered").touch()
     while not Path("release").exists():
         await asyncio.sleep(0.01)
-    # Yield to pending signal callbacks before releasing the concurrency slot.
-    for _ in range(3):
-        await asyncio.sleep(0)
-    return "finished"
+    return "second-result"
 
-def second():
-    Path("second-entered").touch()
-    return "finished"
+def third():
+    Path("third-entered").touch()
+    return "third-result"
 """
     )
     config = {
         "run_id": "shutdown",
         "max_concurrency": 1,
         "default_timeout_s": 30,
-        "agents": [{"id": name, "callable": f"local_agents:{name}"} for name in ("first", "second")],
+        "agents": [{"id": name, "callable": f"local_agents:{name}"} for name in ("first", "second", "third")],
     }
     (tmp_path / "config.json").write_text(json.dumps(config))
+    flags = ["--fail-fast"] if fail_fast else []
     with subprocess.Popen(
-        [sys.executable, str(RUNNER), "--config", "config.json", "--print-summary"],
+        [sys.executable, str(RUNNER), "--config", "config.json", "--print-summary", *flags],
         cwd=tmp_path,
         env={"PYTHONPATH": str(tmp_path)},
         stdout=subprocess.PIPE,
@@ -50,12 +53,16 @@ def second():
     ) as child:
         try:
             deadline = time.monotonic() + 10
-            while not (tmp_path / "started").exists():
-                assert child.poll() is None and time.monotonic() < deadline, "first agent did not start"
+            while not (tmp_path / "second-entered").exists():
+                assert child.poll() is None and time.monotonic() < deadline, "second agent did not start"
                 time.sleep(0.01)
             if interrupt:
                 child.send_signal(signal.SIGTERM)
-            (tmp_path / "release").touch()
+            if not (interrupt and fail_fast):
+                # Default mode drains active work after the signal.
+                if interrupt:
+                    time.sleep(0.3)
+                (tmp_path / "release").touch()
             output, errors = child.communicate(timeout=10)
         finally:
             if child.poll() is None:
@@ -63,9 +70,12 @@ def second():
                 child.wait(timeout=5)
 
     summary = json.loads(output.splitlines()[-1])
-    expected = {"first"} if interrupt else {"first", "second"}
-    assert (tmp_path / "second-entered").exists() == (not interrupt)
-    assert {r["agent_id"] for r in summary["results"]} == expected
-    assert all(r["ok"] and json.loads(r["result_preview"]) == "finished" for r in summary["results"])
-    assert summary["counts"] == {"ok": len(expected), "failed": 0, "total": len(expected)}
+    expected = {"first", "second", "third"}
+    if interrupt:
+        expected = {"first"} if fail_fast else {"first", "second"}
+    assert (tmp_path / "first-entered").exists()
+    assert (tmp_path / "third-entered").exists() == (not interrupt)
     assert (child.returncode, summary["status"]) == ((143, "interrupted") if interrupt else (0, "ok")), errors
+    assert {r["agent_id"] for r in summary["results"]} == expected
+    assert all(r["ok"] and json.loads(r["result_preview"]) == r["agent_id"] + "-result" for r in summary["results"])
+    assert summary["counts"] == {"ok": len(expected), "failed": 0, "total": len(expected)}

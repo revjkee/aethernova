@@ -60,7 +60,7 @@ import sys
 import time
 import traceback
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 
 # -----------------------------
@@ -465,7 +465,9 @@ class AgentRunner:
                 if backoff > 0:
                     await asyncio.sleep(backoff)
 
-    async def run(self) -> List[AgentResult]:
+    async def run(
+        self, *, on_result: Optional[Callable[[AgentResult], None]] = None
+    ) -> List[AgentResult]:
         sem = asyncio.Semaphore(self.spec.max_concurrency)
 
         enabled_agents = [a for a in self.spec.agents if a.enabled]
@@ -488,9 +490,12 @@ class AgentRunner:
 
         async def wrap(agent: AgentSpec) -> Optional[AgentResult]:
             try:
-                return await self._run_one(agent, sem)
+                result = await self._run_one(agent, sem)
             except ShutdownSignal:
                 return None
+            if on_result is not None:
+                on_result(result)
+            return result
 
         for agent in self.spec.agents:
             tasks.append(asyncio.create_task(wrap(agent)))
@@ -619,7 +624,8 @@ async def _amain(args: argparse.Namespace) -> int:
         if args.fail_fast:
             # Fail-fast: we still start all tasks, but we can request stop when first failure appears.
             # Implemented by watching task completion via periodic checks.
-            run_task = asyncio.create_task(runner.run())
+            # Keep finished results even if the polling loop cancels the run.
+            run_task = asyncio.create_task(runner.run(on_result=results.append))
             while not run_task.done():
                 await asyncio.sleep(0.2)
                 # Nothing to inspect inside runner without deeper hooks; fail-fast is best-effort.
