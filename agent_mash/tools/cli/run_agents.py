@@ -523,7 +523,7 @@ class AgentRunner:
             extra=log_extra(
                 self._base_extra,
                 event="run_done",
-                status="ok" if fail_count == 0 else "failed",
+                status="interrupted" if self._stop_event.is_set() else ("failed" if fail_count else "ok"),
                 meta={"ok": ok_count, "failed": fail_count, "total": len(results)},
             ),
         )
@@ -633,6 +633,8 @@ async def _amain(args: argparse.Namespace) -> int:
         else:
             results = await runner.run()
 
+        if stop_reason["signal"] is not None:
+            raise ShutdownSignal()
         if any(not r.ok for r in results):
             exit_code = 2
     except ShutdownSignal:
