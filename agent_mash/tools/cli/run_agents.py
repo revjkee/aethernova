@@ -333,11 +333,8 @@ def import_callable(path: str):
     return fn
 
 
-async def call_maybe_async(fn, **kwargs: Any) -> Any:
-    if asyncio.iscoroutinefunction(fn):
-        return await fn(**kwargs)
-    loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, lambda: fn(**kwargs))
+class AttemptDeadline(Exception):
+    """The runner's timer expired while waiting for this attempt."""
 
 
 # -----------------------------
@@ -406,8 +403,22 @@ class AgentRunner:
                 if self._stop_event.is_set():
                     raise ShutdownSignal()
 
+                worker = None
+                retry_allowed = attempts <= agent.retries
+                deadline = asyncio.timeout(agent.timeout_s)
                 try:
-                    res = await asyncio.wait_for(call_maybe_async(fn, **agent.kwargs), timeout=agent.timeout_s)
+                    try:
+                        async with deadline:
+                            if asyncio.iscoroutinefunction(fn):
+                                res = await fn(**agent.kwargs)
+                            else:
+                                loop = asyncio.get_running_loop()
+                                worker = loop.run_in_executor(None, lambda: fn(**agent.kwargs))
+                                res = await asyncio.shield(worker)
+                    except TimeoutError:
+                        if deadline.expired():
+                            raise AttemptDeadline() from None
+                        raise
                     dt_ms = int((time.perf_counter() - t0) * 1000)
                     preview = safe_truncate(res)
                     self.log.info(
@@ -428,14 +439,16 @@ class AgentRunner:
                         duration_ms=dt_ms,
                         result_preview=preview,
                     )
-                except asyncio.TimeoutError:
+                except AttemptDeadline:
+                    if worker is not None:
+                        retry_allowed = False
                     last_err = f"timeout after {agent.timeout_s}s"
                     self.log.warning(
                         "agent timeout",
                         extra=log_extra(
                             base,
                             event="agent_timeout",
-                            status="retrying" if attempts <= agent.retries else "failed",
+                            status="retrying" if retry_allowed else "failed",
                             attempt=attempts,
                             meta={"timeout_s": agent.timeout_s},
                         ),
@@ -447,13 +460,19 @@ class AgentRunner:
                         extra=log_extra(
                             base,
                             event="agent_exception",
-                            status="retrying" if attempts <= agent.retries else "failed",
+                            status="retrying" if retry_allowed else "failed",
                             attempt=attempts,
                         ),
                         exc_info=True,
                     )
 
-                if attempts > agent.retries:
+                finally:
+                    # Cancelling the wait cannot stop an executor thread. Keep its
+                    # slot until completion and discard any late result or error.
+                    if worker is not None and not worker.done():
+                        await asyncio.gather(worker, return_exceptions=True)
+
+                if not retry_allowed:
                     dt_ms = int((time.perf_counter() - t0) * 1000)
                     self.log.error(
                         "agent failed",
