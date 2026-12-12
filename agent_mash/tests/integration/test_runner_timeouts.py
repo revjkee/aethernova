@@ -37,6 +37,14 @@ def own_timeout():
     mark("own-error")
     raise TimeoutError("callable-source-marker")
 
+async def late_return():
+    mark("entered")
+    try:
+        await asyncio.sleep(4)
+    except asyncio.CancelledError:
+        mark("cancelled")
+        return "suppressed-cancel-value"
+
 async def async_retry():
     if Path("markers").exists():
         mark("async-retry")
@@ -100,3 +108,16 @@ def test_success_and_async_retry(tmp_path, name, markers):
     assert code == 0
     assert actual == markers
     assert results[name]["attempts"] == (2 if name == "async_retry" else 1)
+
+
+def test_late_return_after_deadline(tmp_path):
+    code, results, events, markers = run_cli(tmp_path, ["late_return"], 1, 1)
+    assert markers == ["entered", "cancelled"]
+    assert code == 2
+    result = results["late_return"]
+    assert result["attempts"] == 1
+    assert result["ok"] is False
+    assert result["error"] == "timeout after 1s"
+    assert result["result_preview"] is None
+    assert [e["status"] for e in events if e["event"] == "agent_timeout"] == ["failed"]
+    assert all(e["event"] != "agent_done" for e in events)

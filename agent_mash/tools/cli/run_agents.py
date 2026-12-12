@@ -411,6 +411,10 @@ class AgentRunner:
                         async with deadline:
                             if asyncio.iscoroutinefunction(fn):
                                 res = await fn(**agent.kwargs)
+                                if deadline.expired():
+                                    # The coroutine consumed the timer's cancellation.
+                                    retry_allowed = False
+                                    raise AttemptDeadline()
                             else:
                                 loop = asyncio.get_running_loop()
                                 worker = loop.run_in_executor(None, lambda: fn(**agent.kwargs))
